@@ -1,0 +1,3165 @@
+"use client";
+
+import { AppShell } from "@/components/app-shell";
+import { ArrowLeft, ChevronDown, ChevronUp, Plus, Trash2, CheckCircle2, AlertCircle, Circle } from "lucide-react";
+import Link from "next/link";
+import { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
+import {
+  type TicketCategory,
+  type TicketRelease,
+  type TicketCategoryType,
+  type ReleaseTransitionLogic,
+  RELEASE_ORDER,
+  createTicketCategory,
+  saveEventTicketing,
+} from "@/lib/ticketing";
+
+type TimeTableBilling = "Headliner" | "Subheadliner" | "Undercard";
+
+type TimeTableSlot = {
+  id: string;
+  roomId: string;
+  startTime: string;
+  endTime: string;
+  artistName: string;
+  billing: TimeTableBilling;
+};
+
+type TimeTableRoom = {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  slots: TimeTableSlot[];
+};
+
+export default function AddEventPage() {
+  const router = useRouter();
+  const [showSuccess, setShowSuccess] = useState(false);
+  const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
+  
+  // Accordion state for form sections (only Basic Information open by default)
+  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(["basic"]));
+
+  // Form state
+  const [formData, setFormData] = useState({
+    // Basic Info
+    eventName: "",
+    description: "",
+    eventDurationType: "single-day" as "single-day" | "multi-day",
+    // Single-day
+    date: "",
+    startTime: "",
+    endTime: "",
+    // Multi-day
+    startDate: "",
+    endDate: "",
+    dailyDoorOpen: "",
+    dailyDoorClose: "",
+    timezone: "Europe/Istanbul",
+    // Door schedule (separate from event time)
+    doorsOpen: "",
+    doorsClose: "",
+    // Venue
+    venueName: "",
+    city: "",
+    country: "",
+
+    // Platforms / Distribution
+    platforms: {
+      eventix: false,
+      xceed: false,
+      raOther: false,
+    },
+    platformCommission: "",
+    cardPaymentFee: "",
+    serviceFee: "",
+
+
+    // Ownership
+    eventManager: "",
+    ticketManager: "",
+    venuePartner: "",
+  });
+
+  // Time Table state (inside Basic Information)
+  const [timeTableRooms, setTimeTableRooms] = useState<TimeTableRoom[]>([]);
+  const [isTimeTableExpanded, setIsTimeTableExpanded] = useState<boolean>(false);
+  const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
+
+  // Auto-select first room when rooms are added
+  useEffect(() => {
+    if (timeTableRooms.length > 0 && selectedRoomId === null) {
+      setSelectedRoomId(timeTableRooms[0].id);
+    } else if (timeTableRooms.length === 0) {
+      setSelectedRoomId(null);
+    } else if (timeTableRooms.length === 1) {
+      // If only one room, auto-select it
+      setSelectedRoomId(timeTableRooms[0].id);
+    }
+  }, [timeTableRooms, selectedRoomId]);
+
+  // Total Event Capacity (master number for paid tickets)
+  const [totalEventCapacity, setTotalEventCapacity] = useState<number>(0);
+
+  // Category capacity state
+  const [categoryCapacities, setCategoryCapacities] = useState<{
+    normal: number;
+    vip?: number;
+    backstage?: number;
+    goldenCircle?: number;
+    doorSales?: number;
+    guestList?: number;
+  }>({
+    normal: 0,
+    vip: 0,
+    backstage: 0,
+    goldenCircle: 0,
+    doorSales: 0,
+    guestList: 0,
+  });
+
+  // Event currency state
+  const [eventCurrency, setEventCurrency] = useState<"TRY" | "EUR" | "USD">("TRY");
+
+  // Event status (Draft vs Published)
+  const [eventStatus, setEventStatus] = useState<"draft" | "published">("draft");
+
+  // Ticketing state - Release-based structure
+  // Only "Normal" category created by default with ONE release
+  const [ticketingCategories, setTicketingCategories] = useState<TicketCategory[]>(() => {
+    try {
+      // Create Normal category with only First Release
+      const normalCategory: TicketCategory = {
+        id: `category-${Date.now()}`,
+        categoryType: "Normal",
+        releases: [
+          {
+            id: `release-${Date.now()}`,
+            releaseType: "First Release",
+            enabled: true,
+            price: 0,
+            capacity: 0,
+            transitionLogic: "whichever-first",
+          },
+        ],
+      };
+      return [normalCategory];
+    } catch (error) {
+      console.warn("Error initializing ticketing categories:", error);
+      return [];
+    }
+  });
+
+  // Optional category toggle states
+  const [hasVIP, setHasVIP] = useState(false);
+  const [hasBackstage, setHasBackstage] = useState(false);
+  const [hasGoldenCircle, setHasGoldenCircle] = useState(false);
+  const [hasDoorSales, setHasDoorSales] = useState(false);
+  const [hasGuestList, setHasGuestList] = useState(false);
+  const [guestListAllocations, setGuestListAllocations] = useState<{
+    normal: number;
+    vip?: number;
+    backstage?: number;
+    goldenCircle?: number;
+    doorSales?: number;
+  }>({
+    normal: 0,
+  });
+
+  // Overall event capacity (single number)
+  const [overallEventCapacity, setOverallEventCapacity] = useState<number>(0);
+
+
+  // Initialize with Normal category expanded (only on mount)
+  // Using useMemo to prevent unnecessary re-runs
+  useEffect(() => {
+    // Only run once on mount - check if already initialized
+    if (expandedCategories.size > 0) return;
+    
+    if (ticketingCategories && Array.isArray(ticketingCategories) && ticketingCategories.length > 0) {
+      const normalCategory = ticketingCategories.find((c) => c?.categoryType === "Normal");
+      if (normalCategory?.id) {
+        setExpandedCategories(new Set([normalCategory.id]));
+      }
+    }
+  }, []); // Empty deps - only run on mount
+
+  const toggleCategoryExpanded = (categoryId: string) => {
+    const newExpanded = new Set(expandedCategories);
+    if (newExpanded.has(categoryId)) {
+      newExpanded.delete(categoryId);
+    } else {
+      newExpanded.add(categoryId);
+    }
+    setExpandedCategories(newExpanded);
+  };
+
+  const handleAddCategory = (categoryType: TicketCategoryType) => {
+    const newCategory = createTicketCategory(categoryType);
+    setTicketingCategories([...(ticketingCategories || []), newCategory]);
+    setExpandedCategories(new Set([...expandedCategories, newCategory.id]));
+  };
+
+  const handleDeleteCategory = (categoryId: string) => {
+    const category = (ticketingCategories || []).find((c) => c?.id === categoryId);
+    if (category?.categoryType === "Normal") {
+      alert("Normal category cannot be removed. It is required for all events.");
+      return;
+    }
+    if ((ticketingCategories || []).length <= 1) {
+      alert("At least one category is required.");
+      return;
+    }
+    setTicketingCategories((ticketingCategories || []).filter((c) => c?.id !== categoryId));
+    const newExpanded = new Set(expandedCategories);
+    newExpanded.delete(categoryId);
+    setExpandedCategories(newExpanded);
+    // Update toggle states if VIP or Backstage is removed
+    if (category?.categoryType === "VIP") {
+      setHasVIP(false);
+    } else if (category?.categoryType === "Backstage") {
+      setHasBackstage(false);
+    } else if (category?.id?.startsWith("category-golden-circle-")) {
+      setHasGoldenCircle(false);
+    } else if (category?.id?.startsWith("category-door-sales-")) {
+      setHasDoorSales(false);
+    }
+  };
+
+  // Handle VIP toggle
+  const handleVIPToggle = (checked: boolean) => {
+    if (checked) {
+      // Add VIP category with only ONE release (First Release)
+      const vipCategory: TicketCategory = {
+        id: `category-${Date.now()}`,
+        categoryType: "VIP",
+        releases: [
+          {
+            id: `release-${Date.now()}`,
+            releaseType: "First Release",
+            enabled: true,
+            price: 0,
+            capacity: 0,
+            transitionLogic: "whichever-first",
+          },
+        ],
+      };
+      setTicketingCategories([...(ticketingCategories || []), vipCategory]);
+      setExpandedCategories(new Set([...expandedCategories, vipCategory.id]));
+      setHasVIP(true);
+    } else {
+      // Remove VIP category with confirmation
+      const vipCategory = ticketingCategories.find((c) => c.categoryType === "VIP");
+      if (vipCategory) {
+        if (confirm("Remove VIP category? All release configurations will be lost.")) {
+          setTicketingCategories(ticketingCategories.filter((c) => c.id !== vipCategory.id));
+          const newExpanded = new Set(expandedCategories);
+          newExpanded.delete(vipCategory.id);
+          setExpandedCategories(newExpanded);
+          setHasVIP(false);
+          // Clear VIP from Guest List allocations
+          setGuestListAllocations({
+            ...guestListAllocations,
+            vip: undefined,
+          });
+        }
+        // If cancelled, toggle stays checked (hasVIP remains true)
+      }
+    }
+  };
+
+  // Handle Backstage toggle
+  const handleBackstageToggle = (checked: boolean) => {
+    if (checked) {
+      // Add Backstage category with only ONE release (First Release)
+      const backstageCategory: TicketCategory = {
+        id: `category-${Date.now()}`,
+        categoryType: "Backstage",
+        releases: [
+          {
+            id: `release-${Date.now()}`,
+            releaseType: "First Release",
+            enabled: true,
+            price: 0,
+            capacity: 0,
+            transitionLogic: "whichever-first",
+          },
+        ],
+      };
+      setTicketingCategories([...(ticketingCategories || []), backstageCategory]);
+      setExpandedCategories(new Set([...expandedCategories, backstageCategory.id]));
+      setHasBackstage(true);
+    } else {
+      // Remove Backstage category with confirmation
+      const backstageCategory = ticketingCategories.find((c) => c.categoryType === "Backstage");
+      if (backstageCategory) {
+        if (confirm("Remove Backstage category? All release configurations will be lost.")) {
+          setTicketingCategories(ticketingCategories.filter((c) => c.id !== backstageCategory.id));
+          const newExpanded = new Set(expandedCategories);
+          newExpanded.delete(backstageCategory.id);
+          setExpandedCategories(newExpanded);
+          setHasBackstage(false);
+          // Clear Backstage from Guest List allocations
+          setGuestListAllocations({
+            ...guestListAllocations,
+            backstage: undefined,
+          });
+        }
+        // If cancelled, toggle stays checked (hasBackstage remains true)
+      }
+    }
+  };
+
+  // Handle Golden Circle toggle
+  const handleGoldenCircleToggle = (checked: boolean) => {
+    if (checked) {
+      // Add Golden Circle category with only ONE release (First Release)
+      const goldenCircleCategory: TicketCategory = {
+        id: `category-golden-circle-${Date.now()}`,
+        categoryType: "Table", // Using "Table" type for Golden Circle
+        releases: [
+          {
+            id: `release-${Date.now()}`,
+            releaseType: "First Release",
+            enabled: true,
+            price: 0,
+            capacity: 0,
+            transitionLogic: "whichever-first",
+          },
+        ],
+      };
+      setTicketingCategories([...(ticketingCategories || []), goldenCircleCategory]);
+      setExpandedCategories(new Set([...expandedCategories, goldenCircleCategory.id]));
+      setHasGoldenCircle(true);
+    } else {
+      // Remove Golden Circle category with confirmation
+      const goldenCircleCategory = ticketingCategories.find((c) => c.id.startsWith("category-golden-circle-"));
+      if (goldenCircleCategory) {
+        if (confirm("Remove Golden Circle category? All release configurations will be lost.")) {
+          setTicketingCategories(ticketingCategories.filter((c) => c.id !== goldenCircleCategory.id));
+          const newExpanded = new Set(expandedCategories);
+          newExpanded.delete(goldenCircleCategory.id);
+          setExpandedCategories(newExpanded);
+          setHasGoldenCircle(false);
+          // Clear Golden Circle from Guest List allocations
+          setGuestListAllocations({
+            ...guestListAllocations,
+            goldenCircle: undefined,
+          });
+        }
+      }
+    }
+  };
+
+  // Handle Door Sales toggle
+  const handleDoorSalesToggle = (checked: boolean) => {
+    if (checked) {
+      // Add Door Sales category with only ONE release (Door Sales)
+      const doorSalesCategory: TicketCategory = {
+        id: `category-door-sales-${Date.now()}`,
+        categoryType: "Combo", // Using "Combo" type for Door Sales
+        releases: [
+          {
+            id: `release-${Date.now()}`,
+            releaseType: "Door Sales",
+            enabled: true,
+            price: 0,
+            capacity: 0,
+            transitionLogic: "whichever-first",
+          },
+        ],
+      };
+      setTicketingCategories([...(ticketingCategories || []), doorSalesCategory]);
+      setExpandedCategories(new Set([...expandedCategories, doorSalesCategory.id]));
+      setHasDoorSales(true);
+    } else {
+      // Remove Door Sales category with confirmation
+      const doorSalesCategory = ticketingCategories.find((c) => c.id.startsWith("category-door-sales-"));
+      if (doorSalesCategory) {
+        if (confirm("Remove Door Sales category? All release configurations will be lost.")) {
+          setTicketingCategories(ticketingCategories.filter((c) => c.id !== doorSalesCategory.id));
+          const newExpanded = new Set(expandedCategories);
+          newExpanded.delete(doorSalesCategory.id);
+          setExpandedCategories(newExpanded);
+          setHasDoorSales(false);
+          // Clear Door Sales from Guest List allocations
+          setGuestListAllocations({
+            ...guestListAllocations,
+            doorSales: undefined,
+          });
+        }
+      }
+    }
+  };
+
+  // Handle Guest List toggle
+  const handleGuestListToggle = (checked: boolean) => {
+    setHasGuestList(checked);
+    if (!checked) {
+      // Clear Guest List capacity and allocations when disabled
+      setCategoryCapacities({
+        ...categoryCapacities,
+        guestList: 0,
+      });
+      setGuestListAllocations({ normal: 0 });
+    }
+  };
+
+  const handleAddRelease = (categoryId: string) => {
+    const category = ticketingCategories.find((c) => c?.id === categoryId);
+    if (!category) return;
+
+    // Ensure releases array exists
+    if (!category.releases || !Array.isArray(category.releases)) {
+      return;
+    }
+
+    // Determine next release type based on existing releases
+    const existingReleaseTypes = category.releases.map((r) => r?.releaseType).filter(Boolean);
+    let nextReleaseType: TicketRelease["releaseType"] = "Second Release";
+    
+    // Find the next logical release type
+    const releaseIndex = RELEASE_ORDER.findIndex(
+      (rt) => !existingReleaseTypes.includes(rt)
+    );
+    if (releaseIndex !== -1) {
+      nextReleaseType = RELEASE_ORDER[releaseIndex];
+    } else {
+      // If all standard releases exist, default to next in sequence
+      const lastRelease = category.releases[category.releases.length - 1];
+      if (lastRelease?.releaseType) {
+        const lastIndex = RELEASE_ORDER.indexOf(lastRelease.releaseType);
+        if (lastIndex < RELEASE_ORDER.length - 1) {
+          nextReleaseType = RELEASE_ORDER[lastIndex + 1];
+        } else {
+          nextReleaseType = "Final Release"; // Fallback
+        }
+      }
+    }
+
+    const newRelease: TicketRelease = {
+      id: `release-${Date.now()}`,
+      releaseType: nextReleaseType,
+      enabled: true,
+      price: 0,
+      capacity: 0,
+      transitionLogic: "whichever-first",
+    };
+    
+    setTicketingCategories(
+      (ticketingCategories || []).map((cat) => {
+        if (cat?.id !== categoryId) return cat;
+        return {
+          ...cat,
+          releases: [...(cat.releases || []), newRelease], // Append to end (creation order)
+        };
+      })
+    );
+  };
+
+  const handleDeleteRelease = (categoryId: string, releaseId: string) => {
+    setTicketingCategories(
+      (ticketingCategories || []).map((cat) => {
+        if (cat?.id !== categoryId) return cat;
+        return {
+          ...cat,
+          releases: (cat.releases || []).filter((r) => r?.id !== releaseId),
+        };
+      })
+    );
+  };
+
+  // Calculate total allocated capacity for a category
+  const getCategoryAllocatedCapacity = (category: TicketCategory): number => {
+    if (!category || !category.releases || !Array.isArray(category.releases)) {
+      return 0;
+    }
+    return category.releases.reduce((sum, rel) => sum + (rel?.capacity || 0), 0);
+  };
+
+  // Get sellable capacity for a category (just categoryCapacity - no guestlist on create page)
+  const getCategorySellableCapacity = (category: TicketCategory): number => {
+    if (!category || !categoryCapacities) {
+      return 0;
+    }
+    const categoryCapacity = 
+      category.categoryType === "Normal" ? (categoryCapacities.normal || 0) :
+      category.categoryType === "VIP" ? (categoryCapacities.vip || 0) :
+      category.categoryType === "Backstage" ? (categoryCapacities.backstage || 0) :
+      category.id?.startsWith("category-golden-circle-") ? (categoryCapacities.goldenCircle || 0) :
+      category.id?.startsWith("category-door-sales-") ? (categoryCapacities.doorSales || 0) :
+      0;
+    return categoryCapacity;
+  };
+
+  // Get remaining sellable capacity for releases (sellableCapacity - allocated releases)
+  const getCategoryRemainingCapacity = (category: TicketCategory): number => {
+    const sellableCapacity = getCategorySellableCapacity(category);
+    const allocated = getCategoryAllocatedCapacity(category);
+    return Math.max(0, sellableCapacity - allocated);
+  };
+
+  // Validate release capacity update
+  // Releases must not exceed category capacity
+  const validateReleaseCapacity = (
+    category: TicketCategory,
+    releaseId: string,
+    newCapacity: number
+  ): { valid: boolean; error?: string } => {
+    const categoryCapacity = 
+      category.categoryType === "Normal" ? categoryCapacities.normal :
+      category.categoryType === "VIP" ? (categoryCapacities.vip || 0) :
+      category.categoryType === "Backstage" ? (categoryCapacities.backstage || 0) :
+      category.id.startsWith("category-golden-circle-") ? (categoryCapacities.goldenCircle || 0) :
+      category.id.startsWith("category-door-sales-") ? (categoryCapacities.doorSales || 0) :
+      0;
+
+    if (categoryCapacity === 0 || categoryCapacity === undefined) {
+      const categoryName = 
+        category.categoryType === "Normal" ? "Normal" :
+        category.categoryType === "VIP" ? "VIP" :
+        category.categoryType === "Backstage" ? "Backstage" :
+        category.id.startsWith("category-golden-circle-") ? "Golden Circle" :
+        category.id.startsWith("category-door-sales-") ? "Door Sales" :
+        "this category";
+      return { valid: false, error: `Please set ${categoryName} category capacity first. Release capacity cannot be set when category capacity is 0.` };
+    }
+
+    if (!category.releases || !Array.isArray(category.releases)) {
+      return { valid: false, error: "Category has no releases" };
+    }
+    const currentRelease = category.releases.find((r) => r?.id === releaseId);
+    const otherReleasesTotal = category.releases
+      .filter((r) => r?.id !== releaseId)
+      .reduce((sum, r) => sum + (r?.capacity || 0), 0);
+    
+    const totalWithNew = otherReleasesTotal + newCapacity;
+    
+    // Validate against category capacity
+    if (totalWithNew > categoryCapacity) {
+      const remaining = categoryCapacity - otherReleasesTotal;
+      const categoryName = 
+        category.categoryType === "Normal" ? "Normal" :
+        category.categoryType === "VIP" ? "VIP" :
+        category.categoryType === "Backstage" ? "Backstage" :
+        category.id.startsWith("category-golden-circle-") ? "Golden Circle" :
+        category.id.startsWith("category-door-sales-") ? "Door Sales" :
+        "this category";
+      return {
+        valid: false,
+        error: `Release capacity exceeds remaining category capacity for ${categoryName}. Maximum allowed: ${remaining} tickets (${categoryCapacity} total - ${otherReleasesTotal} other releases)`,
+      };
+    }
+
+    return { valid: true };
+  };
+
+  const handleUpdateRelease = (
+    categoryId: string,
+    releaseId: string,
+    updates: Partial<TicketRelease>
+  ) => {
+    setTicketingCategories(
+      (ticketingCategories || []).map((cat) => {
+        if (cat?.id !== categoryId) return cat;
+        
+        // Validate capacity if being updated
+        if (updates.capacity !== undefined) {
+          const validation = validateReleaseCapacity(cat, releaseId, updates.capacity);
+          if (!validation.valid) {
+            alert(validation.error);
+            return cat; // Don't update if invalid
+          }
+        }
+        
+        return {
+          ...cat,
+          releases: (cat.releases || []).map((rel) => {
+            if (rel?.id !== releaseId) return rel;
+            return { ...rel, ...updates };
+          }),
+        };
+      })
+    );
+  };
+
+  // Calculate total paid capacity across all categories
+  const getTotalPaidCapacity = (): number => {
+    let total = categoryCapacities.normal || 0;
+    if (hasVIP && categoryCapacities.vip) {
+      total += categoryCapacities.vip;
+    }
+    if (hasBackstage && categoryCapacities.backstage) {
+      total += categoryCapacities.backstage;
+    }
+    if (hasGoldenCircle && categoryCapacities.goldenCircle) {
+      total += categoryCapacities.goldenCircle;
+    }
+    if (hasDoorSales && categoryCapacities.doorSales) {
+      total += categoryCapacities.doorSales;
+    }
+    return total;
+  };
+
+  // Calculate allocated paid capacity (sum of all release capacities)
+  const getTotalAllocatedPaidCapacity = (): number => {
+    return (ticketingCategories || []).reduce((sum, category) => {
+      return sum + getCategoryAllocatedCapacity(category);
+    }, 0);
+  };
+
+
+  // Validate all categories before submission
+  const validateTicketingCapacities = (): { valid: boolean; errors: string[] } => {
+    const errors: string[] = [];
+
+    // Check Total Event Capacity
+    if (totalEventCapacity <= 0) {
+      errors.push("Total Event Capacity is required and must be greater than 0");
+    }
+
+    // Validate that category capacities sum to Total Event Capacity
+    const sumOfCategoryCapacities = getTotalPaidCapacity();
+    if (totalEventCapacity > 0 && sumOfCategoryCapacities !== totalEventCapacity) {
+      errors.push(`Category capacities (${sumOfCategoryCapacities}) must equal Total Event Capacity (${totalEventCapacity})`);
+    }
+
+    // Check Normal category
+    if (categoryCapacities.normal <= 0) {
+      errors.push("Normal category capacity is required");
+    } else {
+      const normalCategory = ticketingCategories.find((c) => c.categoryType === "Normal");
+      if (normalCategory) {
+        const allocated = getCategoryAllocatedCapacity(normalCategory);
+        // Validate: Release capacities <= CategoryCapacity
+        if (allocated > categoryCapacities.normal) {
+          errors.push(`Normal category: Release capacities (${allocated}) exceed category capacity (${categoryCapacities.normal})`);
+        }
+      }
+    }
+
+    // Check VIP category if enabled
+    if (hasVIP) {
+      if (!categoryCapacities.vip || categoryCapacities.vip <= 0) {
+        errors.push("VIP category capacity is required when VIP is enabled");
+      } else {
+        const vipCategory = ticketingCategories.find((c) => c.categoryType === "VIP");
+        if (vipCategory) {
+          const allocated = getCategoryAllocatedCapacity(vipCategory);
+          if (allocated > categoryCapacities.vip) {
+            errors.push(`VIP category: Release capacities (${allocated}) exceed category capacity (${categoryCapacities.vip})`);
+          }
+        }
+      }
+    }
+
+    // Check Backstage category if enabled
+    if (hasBackstage) {
+      if (!categoryCapacities.backstage || categoryCapacities.backstage <= 0) {
+        errors.push("Backstage category capacity is required when Backstage is enabled");
+      } else {
+        const backstageCategory = ticketingCategories.find((c) => c.categoryType === "Backstage");
+        if (backstageCategory) {
+          const allocated = getCategoryAllocatedCapacity(backstageCategory);
+          // Validate: Release capacities <= CategoryCapacity
+          if (allocated > categoryCapacities.backstage) {
+            errors.push(`Backstage category: Release capacities (${allocated}) exceed category capacity (${categoryCapacities.backstage})`);
+          }
+        }
+      }
+    }
+
+    // Check Golden Circle category if enabled
+    if (hasGoldenCircle) {
+      if (!categoryCapacities.goldenCircle || categoryCapacities.goldenCircle <= 0) {
+        errors.push("Golden Circle category capacity is required when Golden Circle is enabled");
+      } else {
+        const goldenCircleCategory = ticketingCategories.find((c) => c.id.startsWith("category-golden-circle-"));
+        if (goldenCircleCategory) {
+          const allocated = getCategoryAllocatedCapacity(goldenCircleCategory);
+          // Validate: Release capacities <= CategoryCapacity
+          if (allocated > categoryCapacities.goldenCircle) {
+            errors.push(`Golden Circle category: Release capacities (${allocated}) exceed category capacity (${categoryCapacities.goldenCircle})`);
+          }
+        }
+      }
+    }
+
+    // Check Door Sales category if enabled
+    if (hasDoorSales) {
+      if (!categoryCapacities.doorSales || categoryCapacities.doorSales <= 0) {
+        errors.push("Door Sales category capacity is required when Door Sales is enabled");
+      } else {
+        const doorSalesCategory = ticketingCategories.find((c) => c.id.startsWith("category-door-sales-"));
+        if (doorSalesCategory) {
+          const allocated = getCategoryAllocatedCapacity(doorSalesCategory);
+          // Validate: Release capacities <= CategoryCapacity
+          if (allocated > categoryCapacities.doorSales) {
+            errors.push(`Door Sales category: Release capacities (${allocated}) exceed category capacity (${categoryCapacities.doorSales})`);
+          }
+        }
+      }
+    }
+
+    // Validate Guest List if enabled
+    if (hasGuestList) {
+      const guestListTotal = categoryCapacities.guestList || 0;
+      if (guestListTotal <= 0) {
+        errors.push("Guest List Capacity must be greater than 0 when Guest List is enabled");
+      } else {
+        const allocated = 
+          (guestListAllocations.normal || 0) +
+          (guestListAllocations.vip || 0) +
+          (guestListAllocations.backstage || 0) +
+          (guestListAllocations.goldenCircle || 0) +
+          (guestListAllocations.doorSales || 0);
+        
+        if (allocated > guestListTotal) {
+          errors.push(`Guest List allocations (${allocated}) exceed Guest List Capacity (${guestListTotal})`);
+        }
+      }
+    }
+
+    return {
+      valid: errors.length === 0,
+      errors,
+    };
+  };
+
+  const parseTimeToMinutes = (time: string): number | null => {
+    if (!time) return null;
+    const [h, m] = time.split(":").map(Number);
+    if (Number.isNaN(h) || Number.isNaN(m)) return null;
+    return h * 60 + m;
+  };
+
+  const getDoorRange = () => {
+    if (formData.eventDurationType === "single-day") {
+      return {
+        open: formData.doorsOpen || "",
+        close: formData.doorsClose || "",
+      };
+    }
+    return {
+      open: formData.dailyDoorOpen || "",
+      close: formData.dailyDoorClose || "",
+    };
+  };
+
+  const getTimeTableWarnings = (): string[] => {
+    const warnings: string[] = [];
+    const allSlots = timeTableRooms.flatMap((room) => room.slots);
+    if (!allSlots.length) return warnings;
+
+    const { open, close } = getDoorRange();
+    const openMin = parseTimeToMinutes(open);
+    const rawCloseMin = parseTimeToMinutes(close);
+
+    // Normalize door range to allow crossing midnight (e.g. 22:00 → 04:00 next day)
+    const closeMin =
+      openMin != null && rawCloseMin != null && rawCloseMin <= openMin
+        ? rawCloseMin + 24 * 60
+        : rawCloseMin;
+
+    // Door range warnings
+    if (openMin == null || closeMin == null) {
+      warnings.push("Door schedule is incomplete; Time Table slots may be invalid.");
+    }
+
+    // Validate per-room (overlaps only checked within same room)
+    timeTableRooms.forEach((room) => {
+      const slotsWithMinutes = room.slots.map((slot) => {
+        const startMin = parseTimeToMinutes(slot.startTime);
+        const rawEndMin = parseTimeToMinutes(slot.endTime);
+        let endMin = rawEndMin;
+
+        // Treat end time earlier than start time as next-day
+        if (startMin != null && rawEndMin != null && rawEndMin <= startMin) {
+          endMin = rawEndMin + 24 * 60;
+        }
+
+        return {
+          ...slot,
+          roomName: room.name,
+          startMin,
+          endMin,
+        };
+      });
+
+      // Per-slot validations
+      slotsWithMinutes.forEach((slot, index) => {
+        if (slot.startMin == null || slot.endMin == null) {
+          warnings.push(`${room.name}: Slot ${index + 1}: start or end time is invalid.`);
+          return;
+        }
+        if (openMin != null && slot.startMin < openMin) {
+          warnings.push(`${room.name}: Slot ${index + 1}: start time is before doors open.`);
+        }
+        if (closeMin != null && slot.endMin > closeMin) {
+          warnings.push(`${room.name}: Slot ${index + 1}: end time is after doors close.`);
+        }
+      });
+
+      // Overlap detection (per-room only)
+      const sorted = [...slotsWithMinutes].sort((a, b) => {
+        const aStart = a.startMin ?? 0;
+        const bStart = b.startMin ?? 0;
+        return aStart - bStart;
+      });
+
+      for (let i = 1; i < sorted.length; i++) {
+        const prev = sorted[i - 1];
+        const curr = sorted[i];
+        if (prev.startMin != null && prev.endMin != null && curr.startMin != null && curr.endMin != null) {
+          if (curr.startMin < prev.endMin) {
+            warnings.push(
+              `${room.name}: Slots "${prev.artistName || `Slot ${i}`}" and "${curr.artistName || `Slot ${i + 1}`}" overlap.`
+            );
+          }
+        }
+      }
+    });
+
+    return warnings;
+  };
+
+  // Validate required fields for publishing
+  const validateForPublish = (): { valid: boolean; errors: string[] } => {
+    const errors: string[] = [];
+
+    // Basic info validation
+    if (!formData.eventName.trim()) {
+      errors.push("Event name is required");
+    }
+    if (!formData.venueName.trim()) {
+      errors.push("Venue name is required");
+    }
+    if (!formData.city.trim()) {
+      errors.push("City is required");
+    }
+    if (!formData.country.trim()) {
+      errors.push("Country is required");
+    }
+    if (!formData.timezone) {
+      errors.push("Timezone is required");
+    }
+
+    if (formData.eventDurationType === "single-day") {
+      if (!formData.date) {
+        errors.push("Event date is required for single-day events");
+      }
+      if (!formData.startTime) {
+        errors.push("Start time is required for single-day events");
+      }
+      if (!formData.endTime) {
+        errors.push("End time is required for single-day events");
+      }
+    } else {
+      if (!formData.startDate) {
+        errors.push("Start date is required for multi-day events");
+      }
+      if (!formData.endDate) {
+        errors.push("End date is required for multi-day events");
+      }
+      if (!formData.dailyDoorOpen) {
+        errors.push("Daily door open time is required for multi-day events");
+      }
+      if (!formData.dailyDoorClose) {
+        errors.push("Daily door close time is required for multi-day events");
+      }
+    }
+
+    // Ticketing validation
+    if (categoryCapacities.normal <= 0) {
+      errors.push("Normal category capacity is required");
+    }
+
+    const normalCategory = ticketingCategories.find((c) => c.categoryType === "Normal");
+    if (!normalCategory || normalCategory.releases.length === 0) {
+      errors.push("At least one release is required for Normal category");
+    }
+
+    // Capacity validation
+    const capacityValidation = validateTicketingCapacities();
+    if (!capacityValidation.valid) {
+      errors.push(...capacityValidation.errors);
+    }
+
+    return {
+      valid: errors.length === 0,
+      errors,
+    };
+  };
+
+  const handleSaveDraft = (e: React.FormEvent) => {
+    e.preventDefault();
+    setEventStatus("draft");
+    
+    // Generate a temporary event ID (in real app, this would come from backend)
+    const tempEventId = `event-${Date.now()}`;
+    
+    // Save ticketing data
+    try {
+      if (typeof window !== "undefined") {
+        saveEventTicketing({
+          eventId: tempEventId,
+          categories: ticketingCategories,
+        });
+        
+      }
+    } catch (error) {
+      console.warn("Failed to save event data:", error);
+    }
+    
+    // Save as draft - minimal validation
+    console.log("Saving as Draft:", {
+      formData,
+      totalEventCapacity,
+      categoryCapacities,
+      ticketingCategories,
+      timeTableRooms,
+      currency: eventCurrency,
+      status: "draft",
+    });
+    
+    setShowSuccess(true);
+    setTimeout(() => {
+      router.push("/events");
+    }, 1500);
+  };
+
+  const handlePublish = (e: React.FormEvent) => {
+    e.preventDefault();
+    
+    // Validate for publishing
+    const validation = validateForPublish();
+    if (!validation.valid) {
+      alert("Cannot publish event. Please fix the following errors:\n\n" + validation.errors.join("\n"));
+      return;
+    }
+
+    setEventStatus("published");
+    
+    // Generate a temporary event ID (in real app, this would come from backend)
+    const tempEventId = `event-${Date.now()}`;
+    
+    // Save ticketing data
+    try {
+      if (typeof window !== "undefined") {
+        saveEventTicketing({
+          eventId: tempEventId,
+          categories: ticketingCategories,
+        });
+        
+      }
+    } catch (error) {
+      console.warn("Failed to save event data:", error);
+    }
+    
+    // Publish event
+    console.log("Publishing Event:", {
+      formData,
+      totalEventCapacity,
+      categoryCapacities,
+      ticketingCategories,
+      currency: eventCurrency,
+      status: "published",
+    });
+    
+    setShowSuccess(true);
+    setTimeout(() => {
+      router.push("/events");
+    }, 1500);
+  };
+
+  const handlePlatformChange = (platform: keyof typeof formData.platforms) => {
+    setFormData({
+      ...formData,
+      platforms: {
+        ...formData.platforms,
+        [platform]: !formData.platforms[platform],
+      },
+    });
+  };
+
+  // Toggle section expansion
+  const toggleSection = (sectionId: string) => {
+    const newExpanded = new Set(expandedSections);
+    if (newExpanded.has(sectionId)) {
+      newExpanded.delete(sectionId);
+    } else {
+      newExpanded.add(sectionId);
+    }
+    setExpandedSections(newExpanded);
+  };
+  
+  // Helper to check if section is expanded (with alias for ticketing)
+  const isSectionExpanded = (sectionId: string): boolean => {
+    if (sectionId === "ticketing") {
+      return expandedSections.has("ticketing");
+    }
+    return expandedSections.has(sectionId);
+  };
+
+  // Get section status (completed, missing, not-started)
+  const getSectionStatus = (sectionId: string): "completed" | "missing" | "not-started" => {
+    switch (sectionId) {
+      case "basic": {
+        const hasCore =
+          !!formData.eventName &&
+          !!formData.venueName &&
+          !!formData.city &&
+          !!formData.country &&
+          !!formData.timezone;
+
+        if (!hasCore) return "missing";
+
+        if (formData.eventDurationType === "single-day") {
+          const hasSingleDay =
+            !!formData.date &&
+            !!formData.startTime &&
+            !!formData.endTime;
+          if (!hasSingleDay) return "missing";
+        } else {
+          const hasMultiDay =
+            !!formData.startDate &&
+            !!formData.endDate &&
+            !!formData.dailyDoorOpen &&
+            !!formData.dailyDoorClose;
+          if (!hasMultiDay) return "missing";
+        }
+
+        return "completed";
+      }
+      case "ticketing":
+        const ticketingComplete = totalEventCapacity > 0 && 
+          categoryCapacities.normal > 0 && 
+          (ticketingCategories || []).some(c => c?.categoryType === "Normal" && c?.releases?.length > 0);
+        if (!ticketingComplete) return "not-started";
+        // Check if category capacities sum to total event capacity
+        const sumOfCategoryCapacities = getTotalPaidCapacity();
+        if (sumOfCategoryCapacities !== totalEventCapacity) return "missing";
+        // Check if all required fields are filled
+        const hasReleases = (ticketingCategories || []).some(c => 
+          c?.releases?.some(r => r?.price > 0 && r?.capacity > 0)
+        );
+        return hasReleases ? "completed" : "missing";
+      case "guest-list":
+        if (!hasGuestList) return "not-started";
+        const guestListTotal = categoryCapacities.guestList || 0;
+        if (guestListTotal <= 0) return "missing";
+        const allocated = 
+          (guestListAllocations.normal || 0) +
+          (guestListAllocations.vip || 0) +
+          (guestListAllocations.backstage || 0) +
+          (guestListAllocations.goldenCircle || 0) +
+          (guestListAllocations.doorSales || 0);
+        if (allocated > guestListTotal) return "missing";
+        if (allocated < guestListTotal) return "missing"; // Warning but still missing
+        return "completed";
+      case "platforms": {
+        const hasPlatform = formData.platforms.eventix || formData.platforms.xceed || formData.platforms.raOther;
+        return hasPlatform ? "completed" : "not-started";
+      }
+      case "ownership": {
+        const hasOwnership = formData.eventManager || formData.ticketManager || formData.venuePartner;
+        return hasOwnership ? "completed" : "not-started";
+      }
+      default:
+        return "not-started";
+    }
+  };
+
+  // Get section summary for collapsed state
+  const getSectionSummary = (sectionId: string): string => {
+    switch (sectionId) {
+      case "basic":
+        const parts: string[] = [];
+        if (formData.eventDurationType === "single-day" && formData.date) {
+          parts.push(formData.date);
+        } else if (formData.eventDurationType === "multi-day" && formData.startDate && formData.endDate) {
+          parts.push(`${formData.startDate} → ${formData.endDate}`);
+        }
+        if (formData.venueName) parts.push(formData.venueName);
+        if (formData.city) parts.push(formData.city);
+        return parts.length > 0 ? parts.join(" · ") : "No information entered";
+      case "ticketing":
+        const totalPaidCapacity = totalEventCapacity;
+        const allocatedPaidCapacity = getTotalAllocatedPaidCapacity();
+        const releaseCount = (ticketingCategories || []).reduce((sum, c) => sum + (c?.releases?.length || 0), 0);
+        if (totalPaidCapacity > 0) {
+          const remaining = totalPaidCapacity - allocatedPaidCapacity;
+          return `${totalPaidCapacity.toLocaleString()} total · ${allocatedPaidCapacity.toLocaleString()} allocated · ${remaining.toLocaleString()} remaining`;
+        }
+        return "No ticketing configured";
+      case "guest-list":
+        if (!hasGuestList) return "Guest list disabled";
+        const guestListTotal = categoryCapacities.guestList || 0;
+        const guestListAllocated = 
+          (guestListAllocations.normal || 0) +
+          (guestListAllocations.vip || 0) +
+          (guestListAllocations.backstage || 0) +
+          (guestListAllocations.goldenCircle || 0) +
+          (guestListAllocations.doorSales || 0);
+        return `${guestListAllocated.toLocaleString()} / ${guestListTotal.toLocaleString()} allocated`;
+      case "platforms": {
+        const selectedPlatforms: string[] = [];
+        if (formData.platforms.eventix) selectedPlatforms.push("Eventix");
+        if (formData.platforms.xceed) selectedPlatforms.push("Xceed");
+        if (formData.platforms.raOther) selectedPlatforms.push("RA/Other");
+        return selectedPlatforms.length > 0 ? selectedPlatforms.join(", ") : "No platforms selected";
+      }
+      case "ownership": {
+        const owners: string[] = [];
+        if (formData.eventManager) owners.push(`Event Manager: ${formData.eventManager}`);
+        if (formData.ticketManager) owners.push(`Ticket Manager: ${formData.ticketManager}`);
+        if (formData.venuePartner) owners.push(`Venue: ${formData.venuePartner}`);
+        return owners.length > 0 ? owners.join(" · ") : "No ownership assigned";
+      }
+      default:
+        return "";
+    }
+  };
+
+  return (
+    <AppShell title="Add New Event">
+      <div className="space-y-6">
+        {/* Header */}
+        <div>
+          <Link
+            href="/events"
+            className="mb-3 inline-flex items-center gap-2 text-sm font-medium text-slate-300 transition hover:text-white"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to Events
+          </Link>
+          <h1 className="text-2xl font-semibold text-slate-100">
+            Add New Event
+          </h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Create a new event with ticketing, guest list, and distribution settings.
+          </p>
+        </div>
+
+        <form className="space-y-4">
+          {/* SECTION 1: Basic Info */}
+          <div className="rounded-xl border border-slate-800/70 bg-slate-900/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection("basic")}
+              className="w-full flex items-center justify-between p-6 text-left hover:bg-slate-800/30 transition-colors"
+            >
+              <div className="flex items-center gap-3 flex-1">
+                {expandedSections.has("basic") ? (
+                  <ChevronUp className="h-5 w-5 text-slate-400 flex-shrink-0" />
+                ) : (
+                  <ChevronDown className="h-5 w-5 text-slate-400 flex-shrink-0" />
+                )}
+                <h2 className="text-lg font-semibold text-slate-100">
+                  Basic Information
+                </h2>
+                {(() => {
+                  const status = getSectionStatus("basic");
+                  return (
+                    <span className={`text-xs px-2 py-1 rounded-full flex items-center gap-1 ${
+                      status === "completed" ? "bg-green-500/20 text-green-400" :
+                      status === "missing" ? "bg-yellow-500/20 text-yellow-400" :
+                      "bg-slate-700/50 text-slate-400"
+                    }`}>
+                      {status === "completed" && <CheckCircle2 className="h-3 w-3" />}
+                      {status === "missing" && <AlertCircle className="h-3 w-3" />}
+                      {status === "not-started" && <Circle className="h-3 w-3" />}
+                      {status === "completed" ? "Completed" : status === "missing" ? "Missing fields" : "Not started"}
+                    </span>
+                  );
+                })()}
+              </div>
+            </button>
+            {expandedSections.has("basic") ? (
+              <div className="p-6 pt-0">
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                  {/* 1. Event Identity */}
+                  {/* Event Name */}
+              <div className="md:col-span-2">
+                <label
+                  htmlFor="eventName"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                  Event Name *
+                </label>
+                <input
+                  type="text"
+                  id="eventName"
+                  value={formData.eventName}
+                  onChange={(e) =>
+                    setFormData({ ...formData, eventName: e.target.value })
+                  }
+                  required
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                  placeholder="Enter event name"
+                />
+              </div>
+
+                  {/* Event Description */}
+              <div className="md:col-span-2">
+                <label
+                  htmlFor="description"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                  Event Description
+                </label>
+                <textarea
+                  id="description"
+                  value={formData.description}
+                  onChange={(e) =>
+                    setFormData({ ...formData, description: e.target.value })
+                  }
+                  rows={4}
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                  placeholder="Describe your event..."
+                />
+              </div>
+
+                  {/* 2. Date & Time */}
+                  {/* Event Duration Type */}
+                  <div className="md:col-span-2">
+                    <label className="mb-2 block text-sm font-medium text-slate-300">
+                      Event Duration
+                    </label>
+                    <div className="inline-flex rounded-lg border border-slate-800/70 bg-slate-950/50 p-1 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setFormData({ ...formData, eventDurationType: "single-day" })}
+                        className={`px-3 py-1.5 rounded-md font-medium ${
+                          formData.eventDurationType === "single-day"
+                            ? "bg-slate-100 text-slate-900"
+                            : "text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        Single-day event
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFormData({ ...formData, eventDurationType: "multi-day" })}
+                        className={`ml-1 px-3 py-1.5 rounded-md font-medium ${
+                          formData.eventDurationType === "multi-day"
+                            ? "bg-slate-100 text-slate-900"
+                            : "text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        Multi-day event
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Single-day fields */}
+                  {formData.eventDurationType === "single-day" && (
+                    <>
+              <div>
+                <label
+                  htmlFor="date"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                          Event Date *
+                </label>
+                <input
+                  type="date"
+                  id="date"
+                  value={formData.date}
+                  onChange={(e) =>
+                    setFormData({ ...formData, date: e.target.value })
+                  }
+                  required
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                />
+              </div>
+
+              <div>
+                <label
+                          htmlFor="startTime"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                          Start Time *
+                </label>
+                <input
+                  type="time"
+                          id="startTime"
+                          value={formData.startTime}
+                  onChange={(e) =>
+                            setFormData({ ...formData, startTime: e.target.value })
+                  }
+                  required
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                />
+              </div>
+
+                      <div>
+                        <label
+                          htmlFor="endTime"
+                          className="mb-2 block text-sm font-medium text-slate-300"
+                        >
+                          End Time *
+                        </label>
+                        <input
+                          type="time"
+                          id="endTime"
+                          value={formData.endTime}
+                          onChange={(e) =>
+                            setFormData({ ...formData, endTime: e.target.value })
+                          }
+                          required
+                          className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {/* Multi-day fields */}
+                  {formData.eventDurationType === "multi-day" && (
+                    <>
+                      <div>
+                        <label
+                          htmlFor="startDate"
+                          className="mb-2 block text-sm font-medium text-slate-300"
+                        >
+                          Start Date *
+                        </label>
+                        <input
+                          type="date"
+                          id="startDate"
+                          value={formData.startDate}
+                          onChange={(e) =>
+                            setFormData({ ...formData, startDate: e.target.value })
+                          }
+                          required
+                          className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="endDate"
+                          className="mb-2 block text-sm font-medium text-slate-300"
+                        >
+                          End Date *
+                        </label>
+                        <input
+                          type="date"
+                          id="endDate"
+                          value={formData.endDate}
+                          onChange={(e) =>
+                            setFormData({ ...formData, endDate: e.target.value })
+                          }
+                          required
+                          className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="dailyDoorOpen"
+                          className="mb-2 block text-sm font-medium text-slate-300"
+                        >
+                          Daily Door Open Time *
+                        </label>
+                        <input
+                          type="time"
+                          id="dailyDoorOpen"
+                          value={formData.dailyDoorOpen}
+                          onChange={(e) =>
+                            setFormData({ ...formData, dailyDoorOpen: e.target.value })
+                          }
+                          required
+                          className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="dailyDoorClose"
+                          className="mb-2 block text-sm font-medium text-slate-300"
+                        >
+                          Daily Door Close Time *
+                        </label>
+                        <input
+                          type="time"
+                          id="dailyDoorClose"
+                          value={formData.dailyDoorClose}
+                          onChange={(e) =>
+                            setFormData({ ...formData, dailyDoorClose: e.target.value })
+                          }
+                          required
+                          className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {/* Timezone */}
+              <div>
+                <label
+                  htmlFor="timezone"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                  Timezone *
+                </label>
+                <select
+                  id="timezone"
+                  value={formData.timezone}
+                  onChange={(e) =>
+                    setFormData({ ...formData, timezone: e.target.value })
+                  }
+                  required
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                >
+                  <option value="Europe/Istanbul">Europe/Istanbul</option>
+                  <option value="Europe/Lisbon">Europe/Lisbon</option>
+                  <option value="Europe/London">Europe/London</option>
+                  <option value="America/New_York">America/New_York</option>
+                  <option value="America/Los_Angeles">America/Los_Angeles</option>
+                  <option value="Asia/Dubai">Asia/Dubai</option>
+                </select>
+              </div>
+
+                  {/* 3. Door Schedule (single-day only) */}
+                  {formData.eventDurationType === "single-day" && (
+                    <div className="md:col-span-2">
+                      <label className="mb-2 block text-sm font-medium text-slate-300">
+                        Door Schedule
+                      </label>
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor="doorsOpen"
+                            className="mb-1 block text-xs font-medium text-slate-400"
+                          >
+                            Door Opens At
+                          </label>
+                          <input
+                            type="time"
+                            id="doorsOpen"
+                            value={formData.doorsOpen}
+                            onChange={(e) =>
+                              setFormData({ ...formData, doorsOpen: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="doorsClose"
+                            className="mb-1 block text-xs font-medium text-slate-400"
+                          >
+                            Door Closes At
+                          </label>
+                          <input
+                            type="time"
+                            id="doorsClose"
+                            value={formData.doorsClose}
+                            onChange={(e) =>
+                              setFormData({ ...formData, doorsClose: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                          />
+                        </div>
+                      </div>
+                      <p className="mt-2 text-xs text-slate-500">
+                        Used for guest list &amp; Time Table validation.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* 4. Location */}
+                  {/* Venue Information */}
+              <div>
+                <label
+                  htmlFor="venueName"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                  Venue Name *
+                </label>
+                <input
+                  type="text"
+                  id="venueName"
+                  value={formData.venueName}
+                  onChange={(e) =>
+                    setFormData({ ...formData, venueName: e.target.value })
+                  }
+                  required
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                  placeholder="Enter venue name"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="city"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                  City *
+                </label>
+                <input
+                  type="text"
+                  id="city"
+                  value={formData.city}
+                  onChange={(e) =>
+                    setFormData({ ...formData, city: e.target.value })
+                  }
+                  required
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                  placeholder="Enter city"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="country"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                  Country *
+                </label>
+                <input
+                  type="text"
+                  id="country"
+                  value={formData.country}
+                  onChange={(e) =>
+                    setFormData({ ...formData, country: e.target.value })
+                  }
+                  required
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                  placeholder="Enter country"
+                />
+              </div>
+
+                  {/* Time Table Sub-section */}
+                  <div className="md:col-span-2 mt-2">
+                    <div className="rounded-lg border border-slate-800/70 bg-slate-950/50">
+                      <button
+                        type="button"
+                        onClick={() => setIsTimeTableExpanded((prev) => !prev)}
+                        className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-slate-900/70 transition-colors"
+                      >
+                        <div className="flex items-center gap-2">
+                          {isTimeTableExpanded ? (
+                            <ChevronUp className="h-4 w-4 text-slate-400" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4 text-slate-400" />
+                          )}
+                          <span className="text-sm font-medium text-slate-200">
+                            Time Table
+                          </span>
+                          <span className="text-xs text-slate-400">
+                            {(() => {
+                              const totalSlots = timeTableRooms.reduce((sum, room) => sum + room.slots.length, 0);
+                              if (totalSlots === 0) return "No slots yet";
+                              const roomCount = timeTableRooms.length;
+                              if (roomCount === 1) {
+                                return `${totalSlots} slot${totalSlots !== 1 ? "s" : ""} configured`;
+                              }
+                              return `${totalSlots} slots across ${roomCount} rooms`;
+                            })()}
+                          </span>
+                        </div>
+                      </button>
+
+                      {isTimeTableExpanded && (
+                        <div className="px-4 pb-4 pt-2 space-y-4">
+                          {(() => {
+                            const { open, close } = getDoorRange();
+                            return (
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                                <div>
+                                  <span className="font-medium text-slate-300">Door Range:&nbsp;</span>
+                                  {open && close
+                                    ? `${open} → ${close}`
+                                    : "Set door open & close times to enable precise validation"}
+                                </div>
+                              </div>
+                            );
+                          })()}
+
+                          {/* Rooms Management */}
+                          {timeTableRooms.length > 0 && (
+                            <div className="space-y-4">
+                              {/* Room Tabs (only if multiple rooms) */}
+                              {timeTableRooms.length > 1 && (
+                                <div className="flex flex-wrap gap-2 border-b border-slate-800/70 pb-2">
+                                  {timeTableRooms.map((room) => (
+                                    <button
+                                      key={room.id}
+                                      type="button"
+                                      onClick={() => setSelectedRoomId(room.id)}
+                                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                                        selectedRoomId === room.id
+                                          ? "bg-slate-100 text-slate-900"
+                                          : "bg-slate-900/70 text-slate-300 hover:bg-slate-800"
+                                      }`}
+                                    >
+                                      {room.name}
+                                      {room.isDefault && (
+                                        <span className="ml-1 text-[10px] text-slate-500">(Main)</span>
+                                      )}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+
+                              {/* Room Content */}
+                              {timeTableRooms.map((room) => {
+                                // If only one room, show it always; otherwise show selected room
+                                if (timeTableRooms.length > 1 && selectedRoomId !== room.id) return null;
+
+                                return (
+                                  <div key={room.id} className="space-y-3">
+                                    {/* Room Header */}
+                                    <div className="flex items-center justify-between gap-2 p-2 rounded-md bg-slate-900/50 border border-slate-800/70">
+                                      <div className="flex items-center gap-2 flex-1">
+                                        <input
+                                          type="text"
+                                          value={room.name}
+                                          onChange={(e) =>
+                                            setTimeTableRooms((prev) =>
+                                              prev.map((r) =>
+                                                r.id === room.id ? { ...r, name: e.target.value } : r
+                                              )
+                                            )
+                                          }
+                                          placeholder="Room Name (e.g. Main Room)"
+                                          className="flex-1 rounded-lg border border-slate-800/70 bg-slate-950/50 px-2 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                                        />
+                                        <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={room.isDefault}
+                                            onChange={(e) => {
+                                              setTimeTableRooms((prev) =>
+                                                prev.map((r) => ({
+                                                  ...r,
+                                                  isDefault: r.id === room.id ? e.target.checked : false,
+                                                }))
+                                              );
+                                            }}
+                                            className="h-3 w-3 rounded border-slate-700 bg-slate-900 text-blue-600 focus:ring-2 focus:ring-blue-500"
+                                          />
+                                          <span>Default/Main</span>
+                                        </label>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (room.slots.length > 0) {
+                                            if (
+                                              !confirm(
+                                                `Remove "${room.name}"? This will delete ${room.slots.length} slot(s).`
+                                              )
+                                            )
+                                              return;
+                                          }
+                                          setTimeTableRooms((prev) => prev.filter((r) => r.id !== room.id));
+                                          if (selectedRoomId === room.id) {
+                                            const remaining = timeTableRooms.filter((r) => r.id !== room.id);
+                                            setSelectedRoomId(remaining.length > 0 ? remaining[0].id : null);
+                                          }
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[10px] font-medium text-red-300 hover:bg-red-500/20"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                        Remove Room
+                                      </button>
+                                    </div>
+
+                                    {/* Slots for this room */}
+                                    {room.slots.length > 0 && (
+                                      <div className="space-y-2">
+                                        {room.slots.map((slot, index) => (
+                                          <div
+                                            key={slot.id}
+                                            className="rounded-md border border-slate-800/70 bg-slate-950/70 p-3 space-y-3"
+                                          >
+                                            <div className="flex items-center justify-between gap-2">
+                                              <span className="text-xs font-medium text-slate-300">
+                                                Slot {index + 1}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setTimeTableRooms((prev) =>
+                                                    prev.map((r) =>
+                                                      r.id === room.id
+                                                        ? {
+                                                            ...r,
+                                                            slots: r.slots.filter((s) => s.id !== slot.id),
+                                                          }
+                                                        : r
+                                                    )
+                                                  )
+                                                }
+                                                className="inline-flex items-center gap-1 rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[10px] font-medium text-red-300 hover:bg-red-500/20"
+                                              >
+                                                <Trash2 className="h-3 w-3" />
+                                                Remove
+                                              </button>
+                                            </div>
+
+                                            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+              <div>
+                <label
+                                                  htmlFor={`slot-start-${slot.id}`}
+                                                  className="mb-1 block text-xs font-medium text-slate-400"
+                >
+                                                  Start Time
+                </label>
+                <input
+                                                  type="time"
+                                                  id={`slot-start-${slot.id}`}
+                                                  value={slot.startTime}
+                  onChange={(e) =>
+                                                    setTimeTableRooms((prev) =>
+                                                      prev.map((r) =>
+                                                        r.id === room.id
+                                                          ? {
+                                                              ...r,
+                                                              slots: r.slots.map((s) =>
+                                                                s.id === slot.id
+                                                                  ? { ...s, startTime: e.target.value }
+                                                                  : s
+                                                              ),
+                                                            }
+                                                          : r
+                                                      )
+                                                    )
+                                                  }
+                                                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/70 px-3 py-2 text-xs text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                />
+              </div>
+
+                                              <div>
+                                                <label
+                                                  htmlFor={`slot-end-${slot.id}`}
+                                                  className="mb-1 block text-xs font-medium text-slate-400"
+                                                >
+                                                  End Time
+                                                </label>
+                                                <input
+                                                  type="time"
+                                                  id={`slot-end-${slot.id}`}
+                                                  value={slot.endTime}
+                                                  onChange={(e) =>
+                                                    setTimeTableRooms((prev) =>
+                                                      prev.map((r) =>
+                                                        r.id === room.id
+                                                          ? {
+                                                              ...r,
+                                                              slots: r.slots.map((s) =>
+                                                                s.id === slot.id
+                                                                  ? { ...s, endTime: e.target.value }
+                                                                  : s
+                                                              ),
+                                                            }
+                                                          : r
+                                                      )
+                                                    )
+                                                  }
+                                                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/70 px-3 py-2 text-xs text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                                                />
+                                              </div>
+
+                                              <div>
+                                                <label
+                                                  htmlFor={`slot-artist-${slot.id}`}
+                                                  className="mb-1 block text-xs font-medium text-slate-400"
+                                                >
+                                                  Artist Name
+                                                </label>
+                                                <input
+                                                  type="text"
+                                                  id={`slot-artist-${slot.id}`}
+                                                  value={slot.artistName}
+                                                  onChange={(e) =>
+                                                    setTimeTableRooms((prev) =>
+                                                      prev.map((r) =>
+                                                        r.id === room.id
+                                                          ? {
+                                                              ...r,
+                                                              slots: r.slots.map((s) =>
+                                                                s.id === slot.id
+                                                                  ? { ...s, artistName: e.target.value }
+                                                                  : s
+                                                              ),
+                                                            }
+                                                          : r
+                                                      )
+                                                    )
+                                                  }
+                                                  placeholder="Artist / Act"
+                                                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/70 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                                                />
+                                              </div>
+
+                                              <div>
+                                                <label
+                                                  htmlFor={`slot-billing-${slot.id}`}
+                                                  className="mb-1 block text-xs font-medium text-slate-400"
+                                                >
+                                                  Billing
+                                                </label>
+                                                <select
+                                                  id={`slot-billing-${slot.id}`}
+                                                  value={slot.billing}
+                                                  onChange={(e) =>
+                                                    setTimeTableRooms((prev) =>
+                                                      prev.map((r) =>
+                                                        r.id === room.id
+                                                          ? {
+                                                              ...r,
+                                                              slots: r.slots.map((s) =>
+                                                                s.id === slot.id
+                                                                  ? {
+                                                                      ...s,
+                                                                      billing: e.target.value as TimeTableBilling,
+                                                                    }
+                                                                  : s
+                                                              ),
+                                                            }
+                                                          : r
+                                                      )
+                                                    )
+                                                  }
+                                                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/70 px-3 py-2 text-xs text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                                                >
+                                                  <option value="Headliner">Headliner</option>
+                                                  <option value="Subheadliner">Subheadliner</option>
+                                                  <option value="Undercard">Undercard</option>
+                                                </select>
+                                              </div>
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+
+                                    {/* Add Slot button for this room */}
+                                    <div className="pt-1">
+                                      {(() => {
+                                        const { open, close } = getDoorRange();
+                                        const disabled = !open || !close;
+                                        return (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const { open, close } = getDoorRange();
+                                              const now = Date.now();
+                                              const defaultStart = open || "20:00";
+                                              let defaultEnd = close || "21:00";
+                                              const startMin = parseTimeToMinutes(defaultStart);
+                                              const closeMin = parseTimeToMinutes(close);
+                                              if (startMin != null && closeMin != null) {
+                                                const proposedEnd = startMin + 60;
+                                                defaultEnd =
+                                                  proposedEnd >= closeMin
+                                                    ? close
+                                                    : `${String(Math.floor(proposedEnd / 60)).padStart(
+                                                        2,
+                                                        "0"
+                                                      )}:${String(proposedEnd % 60).padStart(2, "0")}`;
+                                              }
+
+                                              setTimeTableRooms((prev) =>
+                                                prev.map((r) =>
+                                                  r.id === room.id
+                                                    ? {
+                                                        ...r,
+                                                        slots: [
+                                                          ...r.slots,
+                                                          {
+                                                            id: `slot-${now}-${r.slots.length}`,
+                                                            roomId: room.id,
+                                                            startTime: defaultStart,
+                                                            endTime: defaultEnd,
+                                                            artistName: "",
+                                                            billing: "Undercard",
+                                                          },
+                                                        ],
+                                                      }
+                                                    : r
+                                                )
+                                              );
+                                            }}
+                                            disabled={disabled}
+                                            className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                                              disabled
+                                                ? "border-slate-700 text-slate-500 cursor-not-allowed"
+                                                : "border-slate-700 bg-slate-900/70 text-slate-200 hover:bg-slate-800 hover:text-white"
+                                            }`}
+                                          >
+                                            <Plus className="h-3 w-3" />
+                                            Add Slot
+                                            {disabled && (
+                                              <span className="ml-1 text-[10px] text-slate-500">
+                                                (set door times first)
+                                              </span>
+                                            )}
+                                          </button>
+                                        );
+                                      })()}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {timeTableRooms.length === 0 && (
+                            <p className="text-xs text-slate-400">
+                              No rooms yet. Add a room to start configuring lineup slots.
+                            </p>
+                          )}
+
+                          {(() => {
+                            const warnings = getTimeTableWarnings();
+                            if (!warnings.length) return null;
+                            return (
+                              <div className="rounded-md border border-yellow-500/40 bg-yellow-500/10 p-3">
+                                <p className="mb-1 text-xs font-medium text-yellow-300">
+                                  Time Table Warnings
+                                </p>
+                                <ul className="space-y-1 text-[11px] text-yellow-200 list-disc list-inside">
+                                  {warnings.map((w, idx) => (
+                                    <li key={idx}>{w}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            );
+                          })()}
+
+                          {/* Add Room button */}
+                          <div className="pt-1 flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const now = Date.now();
+                                const newRoom: TimeTableRoom = {
+                                  id: `room-${now}`,
+                                  name: timeTableRooms.length === 0 ? "Main Room" : `Room ${timeTableRooms.length + 1}`,
+                                  isDefault: timeTableRooms.length === 0,
+                                  slots: [],
+                                };
+                                setTimeTableRooms((prev) => [...prev, newRoom]);
+                                setSelectedRoomId(newRoom.id);
+                              }}
+                              className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Add Room
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+            </div>
+              </div>
+            ) : (
+              <div className="px-6 pb-4">
+                <p className="text-sm text-slate-400">{getSectionSummary("basic")}</p>
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 2: Ticketing (Release-based) */}
+          <div className="rounded-xl border border-slate-800/70 bg-slate-900/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection("ticketing")}
+              className="w-full flex items-center justify-between p-6 text-left hover:bg-slate-800/30 transition-colors"
+            >
+              <div className="flex items-center gap-3 flex-1">
+                {expandedSections.has("ticketing") ? (
+                  <ChevronUp className="h-5 w-5 text-slate-400 flex-shrink-0" />
+                ) : (
+                  <ChevronDown className="h-5 w-5 text-slate-400 flex-shrink-0" />
+                )}
+                <h2 className="text-lg font-semibold text-slate-100">
+                  Ticketing (Release-based)
+                </h2>
+                {(() => {
+                  const status = getSectionStatus("ticketing");
+                  return (
+                    <span className={`text-xs px-2 py-1 rounded-full flex items-center gap-1 ${
+                      status === "completed" ? "bg-green-500/20 text-green-400" :
+                      status === "missing" ? "bg-yellow-500/20 text-yellow-400" :
+                      "bg-slate-700/50 text-slate-400"
+                    }`}>
+                      {status === "completed" && <CheckCircle2 className="h-3 w-3" />}
+                      {status === "missing" && <AlertCircle className="h-3 w-3" />}
+                      {status === "not-started" && <Circle className="h-3 w-3" />}
+                      {status === "completed" ? "Completed" : status === "missing" ? "Missing fields" : "Not started"}
+                    </span>
+                  );
+                })()}
+              </div>
+            </button>
+            {expandedSections.has("ticketing") ? (
+              <div className="p-6 pt-0">
+                <p className="mb-4 text-sm text-slate-400">
+                  Define ticket categories and releases with pricing rules
+                </p>
+
+                {/* Top Row: Currency + Total Event Capacity */}
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 mb-4">
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-slate-300">
+                      Currency *
+                    </label>
+                    <select
+                      value={eventCurrency}
+                      onChange={(e) => setEventCurrency(e.target.value as "TRY" | "EUR" | "USD")}
+                      className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                    >
+                      <option value="TRY">TRY (Turkish Lira)</option>
+                      <option value="EUR">EUR (Euro)</option>
+                      <option value="USD">USD (US Dollar)</option>
+                    </select>
+                  </div>
+                  <div>
+                      <label className="mb-2 block text-sm font-medium text-slate-300">
+                      Total Event Capacity *
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                      value={totalEventCapacity || ""}
+                      onChange={(e) => setTotalEventCapacity(e.target.value ? Number(e.target.value) : 0)}
+                        required
+                      className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                      placeholder="0"
+                      />
+                      <p className="mt-1 text-xs text-slate-400">
+                      Master capacity for paid tickets (distributed across enabled categories)
+                      </p>
+                  </div>
+                </div>
+                      
+                {/* Capacity Summary */}
+                      {(() => {
+                  const allocatedCapacity = getTotalAllocatedPaidCapacity();
+                  const remainingCapacity = totalEventCapacity - allocatedCapacity;
+                  const sumOfCategoryCapacities = getTotalPaidCapacity();
+                  const categorySumValid = sumOfCategoryCapacities === totalEventCapacity;
+                  const isValid = allocatedCapacity <= totalEventCapacity && totalEventCapacity > 0;
+                        
+                        return (
+                    <div className="rounded-lg border border-slate-800/70 bg-slate-950/50 p-4 mb-4">
+                      <h3 className="mb-3 text-sm font-medium text-slate-200">Capacity Summary</h3>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div>
+                          <p className="text-xs text-slate-400 mb-1">Total Event Capacity</p>
+                          <p className="text-lg font-semibold text-slate-100">
+                            {totalEventCapacity.toLocaleString()}
+                          </p>
+                            </div>
+                        <div>
+                          <p className="text-xs text-slate-400 mb-1">Allocated to Releases</p>
+                          <p className={`text-lg font-semibold ${isValid ? "text-slate-200" : "text-red-400"}`}>
+                            {allocatedCapacity.toLocaleString()}
+                          </p>
+                            </div>
+                        <div>
+                          <p className="text-xs text-slate-400 mb-1">Remaining Capacity</p>
+                          <p className={`text-lg font-semibold ${
+                            isValid 
+                              ? (remainingCapacity >= 0 ? "text-green-400" : "text-red-400")
+                              : "text-red-400"
+                          }`}>
+                            {remainingCapacity.toLocaleString()}
+                          </p>
+                            </div>
+                      </div>
+                      {!categorySumValid && totalEventCapacity > 0 && (
+                        <p className="mt-3 text-xs text-yellow-400">
+                          ⚠️ Category capacities sum to {sumOfCategoryCapacities.toLocaleString()}, but Total Event Capacity is {totalEventCapacity.toLocaleString()}. They must match.
+                        </p>
+                      )}
+                      {!isValid && totalEventCapacity > 0 && (
+                        <p className="mt-3 text-xs text-red-400">
+                          ⚠️ Allocated capacity ({allocatedCapacity.toLocaleString()}) exceeds total capacity ({totalEventCapacity.toLocaleString()})
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                <>
+                    {/* Optional Categories */}
+                    <div className="rounded-lg border border-slate-800/70 bg-slate-950/50 p-4 mb-4">
+                      <p className="mb-3 text-xs font-medium text-slate-400 uppercase tracking-wide">
+                        Optional Categories
+                      </p>
+                      <p className="mb-3 text-xs text-slate-500">
+                        Normal is always enabled by default. Select additional categories below.
+                      </p>
+                      <div className="grid grid-cols-2 gap-4 md:grid-cols-6">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={hasVIP}
+                            onChange={(e) => handleVIPToggle(e.target.checked)}
+                            className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-blue-600 focus:ring-2 focus:ring-blue-500"
+                          />
+                          <span className="text-sm text-slate-200">Add VIP</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={hasBackstage}
+                            onChange={(e) => handleBackstageToggle(e.target.checked)}
+                            className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-blue-600 focus:ring-2 focus:ring-blue-500"
+                          />
+                          <span className="text-sm text-slate-200">Add Backstage</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={hasGoldenCircle}
+                            onChange={(e) => handleGoldenCircleToggle(e.target.checked)}
+                            className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-blue-600 focus:ring-2 focus:ring-blue-500"
+                          />
+                          <span className="text-sm text-slate-200">Add Golden Circle</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={hasDoorSales}
+                            onChange={(e) => handleDoorSalesToggle(e.target.checked)}
+                            className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-blue-600 focus:ring-2 focus:ring-blue-500"
+                          />
+                          <span className="text-sm text-slate-200">Add Door Sales</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={hasGuestList}
+                            onChange={(e) => handleGuestListToggle(e.target.checked)}
+                            className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-blue-600 focus:ring-2 focus:ring-blue-500"
+                          />
+                          <span className="text-sm text-slate-200">Guest List</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Category Capacities */}
+                    <div className="rounded-lg border border-slate-800/70 bg-slate-950/50 p-4 mb-4">
+                      <div className="mb-3 flex items-center justify-between">
+                        <p className="text-xs font-medium text-slate-400 uppercase tracking-wide">
+                        Category Capacities
+                        </p>
+                        {(() => {
+                          const sum = getTotalPaidCapacity();
+                          const isValid = sum === totalEventCapacity;
+                          return (
+                            <p className={`text-xs ${isValid ? "text-green-400" : "text-yellow-400"}`}>
+                              Sum: {sum.toLocaleString()} / {totalEventCapacity.toLocaleString()}
+                            </p>
+                          );
+                        })()}
+                      </div>
+                      <p className="mb-3 text-xs text-slate-500">
+                        Distribute Total Event Capacity across enabled categories. Sum must equal Total Event Capacity.
+                      </p>
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+                        <div>
+                          <label className="mb-2 block text-sm font-medium text-slate-300">
+                            Normal Capacity *
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={categoryCapacities.normal || ""}
+                            onChange={(e) =>
+                              setCategoryCapacities({
+                                ...categoryCapacities,
+                                normal: e.target.value ? Number(e.target.value) : 0,
+                              })
+                            }
+                            required
+                            className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                            placeholder="0"
+                          />
+                        </div>
+                        {hasVIP && (
+                          <div>
+                            <label className="mb-2 block text-sm font-medium text-slate-300">
+                              VIP Capacity *
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={categoryCapacities.vip || ""}
+                              onChange={(e) =>
+                                setCategoryCapacities({
+                                  ...categoryCapacities,
+                                  vip: e.target.value ? Number(e.target.value) : 0,
+                                })
+                              }
+                              required={hasVIP}
+                              className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                              placeholder="0"
+                            />
+                          </div>
+                        )}
+                        {hasBackstage && (
+                          <div>
+                            <label className="mb-2 block text-sm font-medium text-slate-300">
+                              Backstage Capacity *
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={categoryCapacities.backstage || ""}
+                              onChange={(e) =>
+                                setCategoryCapacities({
+                                  ...categoryCapacities,
+                                  backstage: e.target.value ? Number(e.target.value) : 0,
+                                })
+                              }
+                              required={hasBackstage}
+                              className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                              placeholder="0"
+                            />
+                          </div>
+                        )}
+                        {hasGoldenCircle && (
+                          <div>
+                            <label className="mb-2 block text-sm font-medium text-slate-300">
+                              Golden Circle Capacity *
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={categoryCapacities.goldenCircle || ""}
+                              onChange={(e) =>
+                                setCategoryCapacities({
+                                  ...categoryCapacities,
+                                  goldenCircle: e.target.value ? Number(e.target.value) : 0,
+                                })
+                              }
+                              required={hasGoldenCircle}
+                              className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                              placeholder="0"
+                            />
+                          </div>
+                        )}
+                        {hasDoorSales && (
+                          <div>
+                            <label className="mb-2 block text-sm font-medium text-slate-300">
+                              Door Sales Capacity *
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={categoryCapacities.doorSales || ""}
+                              onChange={(e) =>
+                                setCategoryCapacities({
+                                  ...categoryCapacities,
+                                  doorSales: e.target.value ? Number(e.target.value) : 0,
+                                })
+                              }
+                              required={hasDoorSales}
+                              className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                              placeholder="0"
+                            />
+                          </div>
+                        )}
+                            {hasGuestList && (
+                    <div>
+                      <label className="mb-2 block text-sm font-medium text-slate-300">
+                              Guest List Capacity *
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                              value={categoryCapacities.guestList || ""}
+                              onChange={(e) =>
+                                setCategoryCapacities({
+                                  ...categoryCapacities,
+                                  guestList: e.target.value ? Number(e.target.value) : 0,
+                                })
+                              }
+                              required={hasGuestList}
+                        className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                        placeholder="0"
+                      />
+                      <p className="mt-1 text-xs text-slate-400">
+                              Total guest list capacity (distribute in Guest List section below)
+                            </p>
+                          </div>
+                        )}
+                          </div>
+                                </div>
+                              </>
+
+              <div className="space-y-4">
+                {(ticketingCategories || []).map((category) => {
+                if (!category || !category.id) return null;
+                const isExpanded = expandedCategories.has(category.id);
+                return (
+                  <div
+                    key={category.id}
+                    className="rounded-lg border border-slate-800/70 bg-slate-900/60 overflow-hidden"
+                  >
+                    {/* Category Header */}
+                    <div className="flex items-center justify-between p-4 border-b border-slate-800/70">
+                      <button
+                        type="button"
+                        onClick={() => category.id && toggleCategoryExpanded(category.id)}
+                        className="flex items-center gap-3 flex-1 text-left"
+                      >
+                        {isExpanded ? (
+                          <ChevronUp className="h-5 w-5 text-slate-400" />
+                        ) : (
+                          <ChevronDown className="h-5 w-5 text-slate-400" />
+                        )}
+                        <div className="flex-1">
+                          <div className="flex items-center gap-3">
+                            <h3 className="text-base font-semibold text-slate-100">
+                              {category.id?.startsWith("category-golden-circle-") ? "Golden Circle" :
+                               category.id?.startsWith("category-door-sales-") ? "Door Sales" :
+                               category.categoryType || "Unknown"}
+                            </h3>
+                            <span className="text-xs text-slate-400">
+                              {(category.releases?.length || 0)} release
+                              {(category.releases?.length || 0) !== 1 ? "s" : ""}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-400 mt-1">
+                            Allocated: {getCategoryAllocatedCapacity(category).toLocaleString()} / {(() => {
+                              const categoryCapacity = 
+                                category.categoryType === "Normal" ? (categoryCapacities.normal || 0) :
+                                category.categoryType === "VIP" ? (categoryCapacities.vip || 0) :
+                                category.categoryType === "Backstage" ? (categoryCapacities.backstage || 0) :
+                                category.id?.startsWith("category-golden-circle-") ? (categoryCapacities.goldenCircle || 0) :
+                                category.id?.startsWith("category-door-sales-") ? (categoryCapacities.doorSales || 0) :
+                                0;
+                              return categoryCapacity.toLocaleString();
+                            })()}
+                          </p>
+                        </div>
+                      </button>
+                      {category.categoryType !== "Normal" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleDeleteCategory(category.id);
+                            // Update toggle states for new categories
+                            if (category.id.startsWith("category-golden-circle-")) {
+                              setHasGoldenCircle(false);
+                            } else if (category.id.startsWith("category-door-sales-")) {
+                              setHasDoorSales(false);
+                            }
+                          }}
+                          className="rounded-lg border border-red-500/30 bg-red-500/20 p-2 text-red-400 transition hover:bg-red-500/30"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Category Content */}
+                    {isExpanded && (
+                      <div className="p-4 space-y-4">
+                        {/* Releases List */}
+                        <div>
+                          <p className="text-xs text-slate-400 mb-4">
+                            Configure releases with price, capacity, dates, and transition logic. Releases are created in order (top to bottom).
+                          </p>
+
+                          {category.releases.length === 0 ? (
+                          <div className="py-8 text-center text-slate-400 text-sm">
+                            No releases. Click "Add another release" below to create one.
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {(category.releases || []).map((release, index) => {
+                              if (!release || !release.id) return null;
+                              return (
+                              <div
+                                key={release.id}
+                                className="rounded-lg border border-slate-800/70 bg-slate-950/50 p-4"
+                              >
+                                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-6">
+                                  {/* Release Name */}
+                                  <div>
+                                    <label className="mb-1 block text-xs font-medium text-slate-400">
+                                      Release Name *
+                                    </label>
+                                    <select
+                                      value={release.releaseType}
+                                      onChange={(e) =>
+                                        handleUpdateRelease(category.id, release.id, {
+                                          releaseType: e.target.value as any,
+                                        })
+                                      }
+                                      className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-xs text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                                    >
+                                      {RELEASE_ORDER.map((rt) => (
+                                        <option key={rt} value={rt}>
+                                          {rt}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+
+                                  {/* Price */}
+                                  <div>
+                                    <label className="mb-1 block text-xs font-medium text-slate-400">
+                                      Price *
+                                    </label>
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      value={release.price || ""}
+                                      onChange={(e) =>
+                                        handleUpdateRelease(category.id, release.id, {
+                                          price: e.target.value
+                                            ? Number(e.target.value)
+                                            : 0,
+                                        })
+                                      }
+                                      className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-xs text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                                      placeholder="0.00"
+                                    />
+                                  </div>
+
+                                  {/* Capacity */}
+                                  <div>
+                                    <label className="mb-1 block text-xs font-medium text-slate-400">
+                                      Capacity *
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      max={(() => {
+                                        const categoryCapacity = 
+                                          category.categoryType === "Normal" ? categoryCapacities.normal :
+                                          category.categoryType === "VIP" ? (categoryCapacities.vip || 0) :
+                                          category.categoryType === "Backstage" ? (categoryCapacities.backstage || 0) :
+                                          category.id.startsWith("category-golden-circle-") ? (categoryCapacities.goldenCircle || 0) :
+                                          category.id.startsWith("category-door-sales-") ? (categoryCapacities.doorSales || 0) :
+                                          0;
+                                        const otherReleasesTotal = category.releases
+                                          .filter((r) => r.id !== release.id)
+                                          .reduce((sum, r) => sum + (r.capacity || 0), 0);
+                                        return Math.max(0, categoryCapacity - otherReleasesTotal);
+                                      })()}
+                                      value={release.capacity || ""}
+                                      onChange={(e) => {
+                                        const newCapacity = e.target.value ? Number(e.target.value) : 0;
+                                        handleUpdateRelease(category.id, release.id, {
+                                          capacity: newCapacity,
+                                        });
+                                      }}
+                                      disabled={(() => {
+                                        const categoryCapacity = 
+                                          category.categoryType === "Normal" ? categoryCapacities.normal :
+                                          category.categoryType === "VIP" ? (categoryCapacities.vip || 0) :
+                                          category.categoryType === "Backstage" ? (categoryCapacities.backstage || 0) :
+                                          category.id.startsWith("category-golden-circle-") ? (categoryCapacities.goldenCircle || 0) :
+                                          category.id.startsWith("category-door-sales-") ? (categoryCapacities.doorSales || 0) :
+                                          0;
+                                        return categoryCapacity === 0 || categoryCapacity === undefined;
+                                      })()}
+                                      className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-xs text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                                      placeholder="0"
+                                    />
+                                    {(() => {
+                                      const categoryCapacity = 
+                                        category.categoryType === "Normal" ? (categoryCapacities.normal || 0) :
+                                        category.categoryType === "VIP" ? (categoryCapacities.vip || 0) :
+                                        category.categoryType === "Backstage" ? (categoryCapacities.backstage || 0) :
+                                        category.id?.startsWith("category-golden-circle-") ? (categoryCapacities.goldenCircle || 0) :
+                                        category.id?.startsWith("category-door-sales-") ? (categoryCapacities.doorSales || 0) :
+                                        0;
+                                      const otherReleasesTotal = (category.releases || [])
+                                        .filter((r) => r?.id !== release?.id)
+                                        .reduce((sum, r) => sum + (r?.capacity || 0), 0);
+                                      const remaining = Math.max(0, categoryCapacity - otherReleasesTotal);
+                                      
+                                      if (categoryCapacity === 0 || categoryCapacity === undefined) {
+                                        return (
+                                          <p className="mt-1 text-xs text-red-400">
+                                            Set category capacity first
+                                          </p>
+                                        );
+                                      }
+                                      
+                                      return (
+                                        <p className="mt-1 text-xs text-slate-500">
+                                          Remaining capacity: {remaining.toLocaleString()} tickets
+                                        </p>
+                                      );
+                                    })()}
+                                  </div>
+
+                                  {/* Start Date */}
+                                  <div>
+                                    <label className="mb-1 block text-xs font-medium text-slate-400">
+                                      Start Date
+                                    </label>
+                                    <input
+                                      type="date"
+                                      value={release.startDate || ""}
+                                      onChange={(e) =>
+                                        handleUpdateRelease(category.id, release.id, {
+                                          startDate: e.target.value || undefined,
+                                        })
+                                      }
+                                      className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-xs text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                                    />
+                                  </div>
+
+                                  {/* End Date */}
+                                  <div>
+                                    <label className="mb-1 block text-xs font-medium text-slate-400">
+                                      End Date
+                                    </label>
+                                    <input
+                                      type="date"
+                                      value={release.endDate || ""}
+                                      onChange={(e) =>
+                                        handleUpdateRelease(category.id, release.id, {
+                                          endDate: e.target.value || undefined,
+                                        })
+                                      }
+                                      className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-xs text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                                    />
+                                  </div>
+
+                                  {/* Actions */}
+                                  <div className="flex items-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDeleteRelease(category.id, release.id)
+                                      }
+                                      className="rounded-lg border border-red-500/30 bg-red-500/20 p-2 text-red-400 transition hover:bg-red-500/30"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* Auto Switch Rule */}
+                                <div className="mt-4">
+                                  <label className="mb-2 block text-xs font-medium text-slate-400">
+                                    Auto Switch Rule
+                                  </label>
+                                  <div className="flex gap-4">
+                                    {(
+                                      [
+                                        { value: "by-date", label: "DATE_BASED" },
+                                        { value: "by-capacity", label: "CAPACITY_BASED" },
+                                        { value: "whichever-first", label: "WHICHEVER_FIRST" },
+                                      ] as { value: ReleaseTransitionLogic; label: string }[]
+                                    ).map((option) => (
+                                      <label
+                                        key={option.value}
+                                        className="flex items-center gap-2 cursor-pointer"
+                                      >
+                                        <input
+                                          type="radio"
+                                          name={`transition-${category.id}-${release.id}`}
+                                          value={option.value}
+                                          checked={release.transitionLogic === option.value}
+                                          onChange={() =>
+                                            handleUpdateRelease(category.id, release.id, {
+                                              transitionLogic: option.value,
+                                            })
+                                          }
+                                          className="h-3 w-3 border-slate-700 bg-slate-950/50 text-slate-100 focus:ring-2 focus:ring-slate-700 focus:ring-offset-0"
+                                        />
+                                        <span className="text-xs text-slate-300">
+                                          {option.label}
+                                        </span>
+                                      </label>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                            })}
+                          </div>
+                        )}
+
+                          {/* Add Release CTA - Below releases list */}
+                          <div className="pt-2 border-t border-slate-800/70">
+                            <button
+                              type="button"
+                              onClick={() => handleAddRelease(category.id)}
+                              className="flex items-center gap-2 w-full justify-center rounded-lg border border-slate-800/70 bg-slate-900/60 px-4 py-3 text-sm font-medium text-slate-200 transition hover:bg-slate-800 hover:text-white hover:border-slate-700"
+                            >
+                              <Plus className="h-4 w-4" />
+                              Add another release
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              </div>
+              </div>
+            ) : (
+              <div className="px-6 pb-4">
+                <p className="text-sm text-slate-400">{getSectionSummary("ticketing")}</p>
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 3: Guest List */}
+          <div className="rounded-xl border border-slate-800/70 bg-slate-900/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection("guest-list")}
+              className="w-full flex items-center justify-between p-6 text-left hover:bg-slate-800/30 transition-colors"
+            >
+              <div className="flex items-center gap-3 flex-1">
+                {expandedSections.has("guest-list") ? (
+                  <ChevronUp className="h-5 w-5 text-slate-400 flex-shrink-0" />
+                ) : (
+                  <ChevronDown className="h-5 w-5 text-slate-400 flex-shrink-0" />
+                )}
+                <h2 className="text-lg font-semibold text-slate-100">
+                  Guest List
+                </h2>
+                {(() => {
+                  const status = getSectionStatus("guest-list");
+                  return (
+                    <span className={`text-xs px-2 py-1 rounded-full flex items-center gap-1 ${
+                      status === "completed" ? "bg-green-500/20 text-green-400" :
+                      status === "missing" ? "bg-yellow-500/20 text-yellow-400" :
+                      "bg-slate-700/50 text-slate-400"
+                    }`}>
+                      {status === "completed" && <CheckCircle2 className="h-3 w-3" />}
+                      {status === "missing" && <AlertCircle className="h-3 w-3" />}
+                      {status === "not-started" && <Circle className="h-3 w-3" />}
+                      {status === "completed" ? "Completed" : status === "missing" ? "Missing fields" : "Not started"}
+                    </span>
+                  );
+                })()}
+              </div>
+            </button>
+            {expandedSections.has("guest-list") ? (
+              <div className="p-6 pt-0">
+                {!hasGuestList ? (
+                  <div className="rounded-lg border border-slate-800/70 bg-slate-950/50 p-4">
+                    <p className="text-sm text-slate-400">
+                      Enable "Guest List" in Optional Categories above to configure guest list allocations.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                <p className="mb-4 text-sm text-slate-400">
+                      Distribute guest list capacity ({categoryCapacities.guestList || 0} total) across enabled ticket categories
+                    </p>
+
+                    {/* Category Allocations */}
+                      <div className="rounded-lg border border-slate-800/70 bg-slate-950/50 p-4">
+                        <h3 className="mb-4 text-sm font-medium text-slate-200">Category Allocations</h3>
+                        <p className="mb-4 text-xs text-slate-400">
+                          Allocate guest list tickets across enabled ticket categories
+                        </p>
+                        
+                        <div className="space-y-4">
+                          {/* Normal - always present */}
+                <div>
+                            <label className="mb-2 block text-sm font-medium text-slate-300">
+                              Normal
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                              max={categoryCapacities.guestList || 0}
+                              value={guestListAllocations.normal || ""}
+                              onChange={(e) => {
+                                const value = e.target.value ? Number(e.target.value) : 0;
+                                setGuestListAllocations({
+                                  ...guestListAllocations,
+                                  normal: value,
+                                });
+                              }}
+                              className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                              placeholder="0"
+                  />
+                </div>
+
+                          {/* VIP */}
+                          {hasVIP && (
+                <div>
+                              <label className="mb-2 block text-sm font-medium text-slate-300">
+                                VIP
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                                max={categoryCapacities.guestList || 0}
+                                value={guestListAllocations.vip || ""}
+                                onChange={(e) => {
+                                  const value = e.target.value ? Number(e.target.value) : 0;
+                                  setGuestListAllocations({
+                                    ...guestListAllocations,
+                                    vip: value,
+                                  });
+                                }}
+                                className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                                placeholder="0"
+                  />
+                </div>
+            )}
+
+                          {/* Backstage */}
+                          {hasBackstage && (
+                <div>
+                              <label className="mb-2 block text-sm font-medium text-slate-300">
+                                Backstage
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                                max={categoryCapacities.guestList || 0}
+                                value={guestListAllocations.backstage || ""}
+                                onChange={(e) => {
+                                  const value = e.target.value ? Number(e.target.value) : 0;
+                                  setGuestListAllocations({
+                                    ...guestListAllocations,
+                                    backstage: value,
+                                  });
+                                }}
+                                className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                  placeholder="0"
+                />
+              </div>
+            )}
+
+                          {/* Golden Circle */}
+                          {hasGoldenCircle && (
+              <div>
+                              <label className="mb-2 block text-sm font-medium text-slate-300">
+                                Golden Circle
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                                max={categoryCapacities.guestList || 0}
+                                value={guestListAllocations.goldenCircle || ""}
+                                onChange={(e) => {
+                                  const value = e.target.value ? Number(e.target.value) : 0;
+                                  setGuestListAllocations({
+                                    ...guestListAllocations,
+                                    goldenCircle: value,
+                                  });
+                                }}
+                                className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                  placeholder="0"
+                />
+              </div>
+                          )}
+
+                          {/* Door Sales */}
+                          {hasDoorSales && (
+              <div>
+                              <label className="mb-2 block text-sm font-medium text-slate-300">
+                                Door Sales
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                                max={categoryCapacities.guestList || 0}
+                                value={guestListAllocations.doorSales || ""}
+                                onChange={(e) => {
+                                  const value = e.target.value ? Number(e.target.value) : 0;
+                                  setGuestListAllocations({
+                                    ...guestListAllocations,
+                                    doorSales: value,
+                                  });
+                                }}
+                                className="w-full rounded-lg border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                  placeholder="0"
+                />
+              </div>
+                          )}
+
+                          {/* Live Totals */}
+                          {(() => {
+                            const guestListTotal = categoryCapacities.guestList || 0;
+                            const allocated = 
+                              (guestListAllocations.normal || 0) +
+                              (guestListAllocations.vip || 0) +
+                              (guestListAllocations.backstage || 0) +
+                              (guestListAllocations.goldenCircle || 0) +
+                              (guestListAllocations.doorSales || 0);
+                            const remaining = guestListTotal - allocated;
+                            const isOverAllocated = allocated > guestListTotal;
+                            
+                            return (
+                              <div className="mt-4 pt-4 border-t border-slate-800/70">
+                                <div className="space-y-2 text-sm">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-slate-400">Allocated:</span>
+                                    <span className={`font-medium ${isOverAllocated ? "text-red-400" : "text-slate-200"}`}>
+                                      {allocated.toLocaleString()} / {guestListTotal.toLocaleString()}
+                                    </span>
+              </div>
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-slate-400">Remaining:</span>
+                                    <span className={`font-medium ${
+                                      isOverAllocated 
+                                        ? "text-red-400" 
+                                        : remaining === 0 
+                                          ? "text-green-400" 
+                                          : remaining > 0 
+                                            ? "text-yellow-400" 
+                                            : "text-slate-200"
+                                    }`}>
+                                      {remaining.toLocaleString()}
+                                    </span>
+            </div>
+                                  {isOverAllocated && (
+                                    <p className="mt-2 text-xs text-red-400">
+                                      ⚠️ Allocated ({allocated.toLocaleString()}) exceeds Total ({guestListTotal.toLocaleString()})
+                                    </p>
+                                  )}
+                                  {!isOverAllocated && remaining > 0 && (
+                                    <p className="mt-2 text-xs text-yellow-400">
+                                      ⚠️ {remaining.toLocaleString()} remaining. Allocate all tickets to save.
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      </div>
+                    </>
+                  )}
+              </div>
+            ) : (
+              <div className="px-6 pb-4">
+                <p className="text-sm text-slate-400">{getSectionSummary("guest-list")}</p>
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 4: Platforms / Distribution */}
+          <div className="rounded-xl border border-slate-800/70 bg-slate-900/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection("platforms")}
+              className="w-full flex items-center justify-between p-6 text-left hover:bg-slate-800/30 transition-colors"
+            >
+              <div className="flex items-center gap-3 flex-1">
+                {expandedSections.has("platforms") ? (
+                  <ChevronUp className="h-5 w-5 text-slate-400 flex-shrink-0" />
+                ) : (
+                  <ChevronDown className="h-5 w-5 text-slate-400 flex-shrink-0" />
+                )}
+                <h2 className="text-lg font-semibold text-slate-100">
+                  Platforms / Distribution
+                </h2>
+                {(() => {
+                  const status = getSectionStatus("platforms");
+                  return (
+                    <span className={`text-xs px-2 py-1 rounded-full flex items-center gap-1 ${
+                      status === "completed" ? "bg-green-500/20 text-green-400" :
+                      status === "missing" ? "bg-yellow-500/20 text-yellow-400" :
+                      "bg-slate-700/50 text-slate-400"
+                    }`}>
+                      {status === "completed" && <CheckCircle2 className="h-3 w-3" />}
+                      {status === "missing" && <AlertCircle className="h-3 w-3" />}
+                      {status === "not-started" && <Circle className="h-3 w-3" />}
+                      {status === "completed" ? "Completed" : status === "missing" ? "Missing fields" : "Not started"}
+                    </span>
+                  );
+                })()}
+              </div>
+            </button>
+            {expandedSections.has("platforms") ? (
+              <div className="p-6 pt-0">
+                <p className="mb-4 text-sm text-slate-400">
+                  Select platforms where tickets will be sold. Platform fees can be configured per event.
+                </p>
+
+            <div className="space-y-5">
+              {/* Platform Selection */}
+              <div>
+                <label className="mb-3 block text-sm font-medium text-slate-300">
+                  Ticket Platforms
+                </label>
+                <div className="space-y-3">
+                  <label className="flex items-center gap-3">
+                <input
+                      type="checkbox"
+                      checked={formData.platforms.eventix}
+                      onChange={() => handlePlatformChange("eventix")}
+                      className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-blue-600 focus:ring-2 focus:ring-blue-500"
+                    />
+                    <span className="text-sm text-slate-200">Eventix</span>
+                  </label>
+
+                  <label className="flex items-center gap-3">
+                    <input
+                      type="checkbox"
+                      checked={formData.platforms.xceed}
+                      onChange={() => handlePlatformChange("xceed")}
+                      className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-blue-600 focus:ring-2 focus:ring-blue-500"
+                    />
+                    <span className="text-sm text-slate-200">Xceed</span>
+                </label>
+
+                  <label className="flex items-center gap-3">
+                <input
+                      type="checkbox"
+                      checked={formData.platforms.raOther}
+                      onChange={() => handlePlatformChange("raOther")}
+                      className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-blue-600 focus:ring-2 focus:ring-blue-500"
+                    />
+                    <span className="text-sm text-slate-200">
+                      Resident Advisor / Other
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Platform Fees */}
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+              <div>
+                <label
+                    htmlFor="platformCommission"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                    Platform Commission (%)
+                </label>
+                <input
+                  type="number"
+                    id="platformCommission"
+                    value={formData.platformCommission}
+                  onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        platformCommission: e.target.value,
+                      })
+                  }
+                  min="0"
+                    step="0.1"
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                    placeholder="6.5"
+                />
+              </div>
+
+                <div>
+                <label
+                    htmlFor="cardPaymentFee"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                    Card / Payment Fee (%)
+                </label>
+                  <input
+                    type="number"
+                    id="cardPaymentFee"
+                    value={formData.cardPaymentFee}
+                  onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        cardPaymentFee: e.target.value,
+                      })
+                    }
+                    min="0"
+                    step="0.1"
+                    className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                    placeholder="2.9"
+                />
+              </div>
+
+                <div>
+                <label
+                    htmlFor="serviceFee"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                    Service Fee (%) (Optional)
+                </label>
+                  <input
+                    type="number"
+                    id="serviceFee"
+                    value={formData.serviceFee}
+                  onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        serviceFee: e.target.value,
+                      })
+                  }
+                    min="0"
+                    step="0.1"
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                    placeholder="1.2"
+                />
+                </div>
+              </div>
+            </div>
+              </div>
+            ) : (
+              <div className="px-6 pb-4">
+                <p className="text-sm text-slate-400">{getSectionSummary("platforms")}</p>
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 5: Ownership */}
+          <div className="rounded-xl border border-slate-800/70 bg-slate-900/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => toggleSection("ownership")}
+              className="w-full flex items-center justify-between p-6 text-left hover:bg-slate-800/30 transition-colors"
+            >
+              <div className="flex items-center gap-3 flex-1">
+                {expandedSections.has("ownership") ? (
+                  <ChevronUp className="h-5 w-5 text-slate-400 flex-shrink-0" />
+                ) : (
+                  <ChevronDown className="h-5 w-5 text-slate-400 flex-shrink-0" />
+                )}
+                <h2 className="text-lg font-semibold text-slate-100">
+                  Ownership
+                </h2>
+                {(() => {
+                  const status = getSectionStatus("ownership");
+                  return (
+                    <span className={`text-xs px-2 py-1 rounded-full flex items-center gap-1 ${
+                      status === "completed" ? "bg-green-500/20 text-green-400" :
+                      status === "missing" ? "bg-yellow-500/20 text-yellow-400" :
+                      "bg-slate-700/50 text-slate-400"
+                    }`}>
+                      {status === "completed" && <CheckCircle2 className="h-3 w-3" />}
+                      {status === "missing" && <AlertCircle className="h-3 w-3" />}
+                      {status === "not-started" && <Circle className="h-3 w-3" />}
+                      {status === "completed" ? "Completed" : status === "missing" ? "Missing fields" : "Not started"}
+                    </span>
+                  );
+                })()}
+              </div>
+            </button>
+            {expandedSections.has("ownership") ? (
+              <div className="p-6 pt-0">
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="eventManager"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                  Event Manager *
+                </label>
+                <select
+                  id="eventManager"
+                  value={formData.eventManager}
+                  onChange={(e) =>
+                    setFormData({ ...formData, eventManager: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                >
+                  <option value="">Select event manager</option>
+                  <option value="cuneyt">Cüneyt</option>
+                  <option value="selin">Selin</option>
+                  <option value="other">Other</option>
+                </select>
+                <p className="mt-1 text-xs text-slate-400">
+                  Event sorumlusu (bu bilgi kullanıcı profilinde saklanacak)
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="ticketManager"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                  Ticket Manager *
+                </label>
+                <select
+                  id="ticketManager"
+                  value={formData.ticketManager}
+                  onChange={(e) =>
+                    setFormData({ ...formData, ticketManager: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                >
+                  <option value="">Select ticket manager</option>
+                  <option value="cuneyt">Cüneyt</option>
+                  <option value="selin">Selin</option>
+                  <option value="other">Other</option>
+                </select>
+                <p className="mt-1 text-xs text-slate-400">
+                  Bilet sorumlusu (bu bilgi kullanıcı profilinde saklanacak)
+                </p>
+              </div>
+
+              <div className="md:col-span-2">
+                <label
+                  htmlFor="venuePartner"
+                  className="mb-2 block text-sm font-medium text-slate-300"
+                >
+                  Venue Partner
+                </label>
+                <input
+                  type="text"
+                  id="venuePartner"
+                  value={formData.venuePartner}
+                  onChange={(e) =>
+                    setFormData({ ...formData, venuePartner: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-slate-800/70 bg-slate-950/50 px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-700"
+                  placeholder="e.g. Nobu, Superior Ingredients, etc."
+                />
+              </div>
+            </div>
+              </div>
+            ) : (
+              <div className="px-6 pb-4">
+                <p className="text-sm text-slate-400">{getSectionSummary("ownership")}</p>
+              </div>
+            )}
+          </div>
+
+          {/* Form Actions */}
+          <div className="flex items-center justify-between gap-4">
+            <Link
+              href="/events"
+              className="rounded-lg border border-slate-800/70 bg-slate-900/60 px-6 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-800 hover:text-white"
+            >
+              Cancel
+            </Link>
+            <div className="flex items-center gap-3">
+              {showSuccess && (
+                <span className="text-sm text-green-400">
+                  {eventStatus === "draft" ? "Draft saved" : "Event published"}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveDraft}
+                className="rounded-lg border border-slate-700 bg-slate-800/60 px-6 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-700 hover:text-white focus:outline-none focus:ring-2 focus:ring-slate-500 focus:ring-offset-2 focus:ring-offset-slate-900"
+              >
+                Save Draft
+              </button>
+              <button
+                type="button"
+                onClick={handlePublish}
+                className="rounded-lg border border-blue-600 bg-blue-600 px-6 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-slate-900"
+              >
+                Publish Event
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </AppShell>
+  );
+}
